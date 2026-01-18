@@ -6,6 +6,7 @@ from app.routes.feature import router as feature_router
 from app.routes.artifact import router as artifact_router
 from app.routes.agent import router as agent_router
 from app.routes.decision import router as decision_router
+from app.routes.orchestration import router as orchestration_router
 
 __all__ = [
     "auth_router",
@@ -16,4 +17,5 @@ __all__ = [
     "artifact_router",
     "agent_router",
     "decision_router",
+    "orchestration_router",
 ]

@@ -12,6 +12,7 @@ from app.routes import (
     artifact_router,
     agent_router,
     decision_router,
+    orchestration_router,
 )
 
 # Create all tables
@@ -42,6 +43,7 @@ app.include_router(feature_router)
 app.include_router(artifact_router)
 app.include_router(agent_router)
 app.include_router(decision_router)
+app.include_router(orchestration_router)
 
 @app.get("/")
 def read_root():
