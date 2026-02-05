@@ -1,4 +1,5 @@
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select, or_
 from uuid import UUID
 from app.models import Project, ProjectType, User
 from app.schemas import ProjectCreate, ProjectUpdate
@@ -8,8 +9,8 @@ class ProjectService:
     """Service for project management."""
 
     @staticmethod
-    def create_project(
-        db: Session,
+    async def create_project(
+        db: AsyncSession,
         project_create: ProjectCreate,
         owner_id: UUID,
         org_id: UUID = None
@@ -24,67 +25,68 @@ class ProjectService:
             status="active",
         )
         db.add(project)
-        db.commit()
-        db.refresh(project)
+        await db.commit()
+        await db.refresh(project)
         return project
 
     @staticmethod
-    def get_project(db: Session, project_id: UUID) -> Project:
+    async def get_project(db: AsyncSession, project_id: UUID) -> Project:
         """Get project by ID."""
-        return db.query(Project).filter(Project.id == project_id).first()
+        stmt = select(Project).where(Project.id == project_id)
+        result = await db.execute(stmt)
+        return result.scalar_one_or_none()
 
     @staticmethod
-    def get_user_projects(db: Session, user_id: UUID) -> list[Project]:
+    async def get_user_projects(db: AsyncSession, user_id: UUID) -> list[Project]:
         """Get all projects owned by user (personal projects)."""
-        return db.query(Project).filter(
+        stmt = select(Project).where(
             Project.owner_id == user_id,
             Project.organization_id.is_(None)
-        ).all()
+        )
+        result = await db.execute(stmt)
+        return list(result.scalars().all())
 
     @staticmethod
-    def get_org_projects(db: Session, org_id: UUID) -> list[Project]:
+    async def get_org_projects(db: AsyncSession, org_id: UUID) -> list[Project]:
         """Get all projects in organization."""
-        return db.query(Project).filter(
-            Project.organization_id == org_id
-        ).all()
+        stmt = select(Project).where(Project.organization_id == org_id)
+        result = await db.execute(stmt)
+        return list(result.scalars().all())
 
     @staticmethod
-    def get_all_accessible_projects(
-        db: Session,
+    async def get_all_accessible_projects(
+        db: AsyncSession,
         user_id: UUID,
         org_ids: list[UUID] = None
     ) -> list[Project]:
         """Get all projects user can access (personal + org projects)."""
-        query = db.query(Project)
+        # Build conditions
+        conditions = []
         
-        # User's personal projects
-        personal_projects = query.filter(
-            Project.owner_id == user_id,
-            Project.organization_id.is_(None)
-        )
+        # Personal projects (owned by user, no organization)
+        personal_condition = (Project.owner_id == user_id) & (Project.organization_id.is_(None))
+        conditions.append(personal_condition)
         
         # Organization projects user is member of
         if org_ids:
-            org_projects = query.filter(Project.organization_id.in_(org_ids))
-            # Combine queries
-            from sqlalchemy import or_
-            return db.query(Project).filter(
-                or_(
-                    Project.owner_id == user_id and Project.organization_id.is_(None),
-                    Project.organization_id.in_(org_ids)
-                )
-            ).all()
+            org_condition = Project.organization_id.in_(org_ids)
+            conditions.append(org_condition)
         
-        return personal_projects.all()
+        # Combine with OR
+        stmt = select(Project).where(or_(*conditions))
+        result = await db.execute(stmt)
+        return list(result.scalars().all())
 
     @staticmethod
-    def update_project(
-        db: Session,
+    async def update_project(
+        db: AsyncSession,
         project_id: UUID,
         project_update: ProjectUpdate
     ) -> Project:
         """Update project."""
-        project = db.query(Project).filter(Project.id == project_id).first()
+        stmt = select(Project).where(Project.id == project_id)
+        result = await db.execute(stmt)
+        project = result.scalar_one_or_none()
         
         if not project:
             raise ValueError("Project not found")
@@ -93,43 +95,49 @@ class ProjectService:
         for field, value in update_data.items():
             setattr(project, field, value)
         
-        db.commit()
-        db.refresh(project)
+        await db.commit()
+        await db.refresh(project)
         return project
 
     @staticmethod
-    def delete_project(db: Session, project_id: UUID) -> None:
+    async def delete_project(db: AsyncSession, project_id: UUID) -> None:
         """Delete project (soft delete - mark as deleted)."""
-        project = db.query(Project).filter(Project.id == project_id).first()
+        stmt = select(Project).where(Project.id == project_id)
+        result = await db.execute(stmt)
+        project = result.scalar_one_or_none()
         
         if not project:
             raise ValueError("Project not found")
         
         project.status = "deleted"
-        db.commit()
+        await db.commit()
 
     @staticmethod
-    def archive_project(db: Session, project_id: UUID) -> Project:
+    async def archive_project(db: AsyncSession, project_id: UUID) -> Project:
         """Archive project."""
-        project = db.query(Project).filter(Project.id == project_id).first()
+        stmt = select(Project).where(Project.id == project_id)
+        result = await db.execute(stmt)
+        project = result.scalar_one_or_none()
         
         if not project:
             raise ValueError("Project not found")
         
         project.status = "archived"
-        db.commit()
-        db.refresh(project)
+        await db.commit()
+        await db.refresh(project)
         return project
 
     @staticmethod
-    def can_access_project(
-        db: Session,
+    async def can_access_project(
+        db: AsyncSession,
         user_id: UUID,
         project_id: UUID,
         org_ids: list[UUID] = None
     ) -> bool:
         """Check if user can access project."""
-        project = db.query(Project).filter(Project.id == project_id).first()
+        stmt = select(Project).where(Project.id == project_id)
+        result = await db.execute(stmt)
+        project = result.scalar_one_or_none()
         
         if not project:
             return False
@@ -145,15 +153,17 @@ class ProjectService:
         return False
 
     @staticmethod
-    def can_edit_project(
-        db: Session,
+    async def can_edit_project(
+        db: AsyncSession,
         user_id: UUID,
         project_id: UUID,
         org_ids: list[UUID] = None,
         is_org_admin: dict = None  # {org_id: bool}
     ) -> bool:
         """Check if user can edit project."""
-        project = db.query(Project).filter(Project.id == project_id).first()
+        stmt = select(Project).where(Project.id == project_id)
+        result = await db.execute(stmt)
+        project = result.scalar_one_or_none()
         
         if not project:
             return False

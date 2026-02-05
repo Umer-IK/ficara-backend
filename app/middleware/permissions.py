@@ -1,5 +1,6 @@
 from fastapi import HTTPException, status, Depends
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
 from uuid import UUID
 from app.models import User, Organization, OrganizationMember, OrganizationMemberRole
 from app.config.database import get_db
@@ -9,10 +10,12 @@ from app.middleware.auth import get_current_user
 async def check_org_access(
     org_id: UUID,
     user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ) -> Organization:
     """Verify user has access to organization."""
-    org = db.query(Organization).filter(Organization.id == org_id).first()
+    stmt = select(Organization).where(Organization.id == org_id)
+    result = await db.execute(stmt)
+    org = result.scalar_one_or_none()
     
     if not org:
         raise HTTPException(
@@ -21,10 +24,12 @@ async def check_org_access(
         )
     
     # Check if user is member of organization
-    membership = db.query(OrganizationMember).filter(
+    stmt = select(OrganizationMember).where(
         OrganizationMember.user_id == user.id,
         OrganizationMember.organization_id == org_id
-    ).first()
+    )
+    result = await db.execute(stmt)
+    membership = result.scalar_one_or_none()
     
     if not membership:
         raise HTTPException(
@@ -38,10 +43,12 @@ async def check_org_access(
 async def check_org_admin(
     org_id: UUID,
     user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ) -> Organization:
     """Verify user is admin of organization."""
-    org = db.query(Organization).filter(Organization.id == org_id).first()
+    stmt = select(Organization).where(Organization.id == org_id)
+    result = await db.execute(stmt)
+    org = result.scalar_one_or_none()
     
     if not org:
         raise HTTPException(
@@ -50,11 +57,13 @@ async def check_org_admin(
         )
     
     # Check if user is admin of organization
-    membership = db.query(OrganizationMember).filter(
+    stmt = select(OrganizationMember).where(
         OrganizationMember.user_id == user.id,
         OrganizationMember.organization_id == org_id,
         OrganizationMember.role == OrganizationMemberRole.ADMIN
-    ).first()
+    )
+    result = await db.execute(stmt)
+    membership = result.scalar_one_or_none()
     
     if not membership:
         raise HTTPException(

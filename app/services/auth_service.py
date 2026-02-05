@@ -1,4 +1,5 @@
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select, or_
 from uuid import UUID
 from app.models import User
 from app.schemas import UserCreate, UserResponse
@@ -9,12 +10,14 @@ class AuthService:
     """Authentication service for user signup and login."""
 
     @staticmethod
-    def create_user(db: Session, user_create: UserCreate) -> User:
+    async def create_user(db: AsyncSession, user_create: UserCreate) -> User:
         """Create a new user."""
         # Check if user exists
-        existing_user = db.query(User).filter(
-            (User.email == user_create.email) | (User.username == user_create.username)
-        ).first()
+        stmt = select(User).where(
+            or_(User.email == user_create.email, User.username == user_create.username)
+        )
+        result = await db.execute(stmt)
+        existing_user = result.scalar_one_or_none()
         
         if existing_user:
             raise ValueError("Email or username already registered")
@@ -28,14 +31,16 @@ class AuthService:
             is_active=True,
         )
         db.add(user)
-        db.commit()
-        db.refresh(user)
+        await db.commit()
+        await db.refresh(user)
         return user
 
     @staticmethod
-    def authenticate_user(db: Session, email: str, password: str) -> User:
+    async def authenticate_user(db: AsyncSession, email: str, password: str) -> User:
         """Authenticate user with email and password."""
-        user = db.query(User).filter(User.email == email).first()
+        stmt = select(User).where(User.email == email)
+        result = await db.execute(stmt)
+        user = result.scalar_one_or_none()
         
         if not user or not verify_password(password, user.password_hash):
             raise ValueError("Invalid email or password")
@@ -46,11 +51,15 @@ class AuthService:
         return user
 
     @staticmethod
-    def get_user(db: Session, user_id: UUID) -> User:
+    async def get_user(db: AsyncSession, user_id: UUID) -> User:
         """Get user by ID."""
-        return db.query(User).filter(User.id == user_id).first()
+        stmt = select(User).where(User.id == user_id)
+        result = await db.execute(stmt)
+        return result.scalar_one_or_none()
 
     @staticmethod
-    def get_user_by_email(db: Session, email: str) -> User:
+    async def get_user_by_email(db: AsyncSession, email: str) -> User:
         """Get user by email."""
-        return db.query(User).filter(User.email == email).first()
+        stmt = select(User).where(User.email == email)
+        result = await db.execute(stmt)
+        return result.scalar_one_or_none()

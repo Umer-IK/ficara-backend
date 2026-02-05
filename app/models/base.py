@@ -58,7 +58,10 @@ class OrganizationMember(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
     organization_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id"), nullable=False)
-    role = Column(Enum(OrganizationMemberRole), default=OrganizationMemberRole.EDITOR)
+    role = Column(
+        Enum(OrganizationMemberRole, values_callable=lambda x: [e.value for e in x]),
+        default=OrganizationMemberRole.EDITOR
+    )
     created_at = Column(DateTime, default=datetime.utcnow)
 
     # Relationships
@@ -80,7 +83,10 @@ class Project(Base):
     description = Column(Text)
     owner_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
     organization_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id"), nullable=True)
-    project_type = Column(Enum(ProjectType), default=ProjectType.FULLSTACK)
+    project_type = Column(
+        Enum(ProjectType, values_callable=lambda x: [e.value for e in x]),
+        default=ProjectType.FULLSTACK
+    )
     status = Column(String(50), default="active")  # active, archived, deleted
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -129,8 +135,14 @@ class Artifact(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     project_id = Column(UUID(as_uuid=True), ForeignKey("projects.id"), nullable=False)
     feature_id = Column(UUID(as_uuid=True), ForeignKey("features.id"), nullable=True)
-    type = Column(Enum(ArtifactType), nullable=False)
-    status = Column(Enum(ArtifactStatus), default=ArtifactStatus.DRAFT)
+    type = Column(
+        Enum(ArtifactType, values_callable=lambda x: [e.value for e in x]),
+        nullable=False
+    )
+    status = Column(
+        Enum(ArtifactStatus, values_callable=lambda x: [e.value for e in x]),
+        default=ArtifactStatus.DRAFT
+    )
     version = Column(Integer, default=1)
     
     # Content

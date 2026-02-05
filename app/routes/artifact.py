@@ -1,5 +1,6 @@
 from fastapi import APIRouter, HTTPException, status, Depends
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select, delete as sql_delete
 from uuid import UUID
 from app.config.database import get_db
 from app.middleware.project_permissions import check_project_edit
@@ -14,7 +15,7 @@ async def create_artifact(
     project_id: UUID,
     artifact_data: ArtifactCreate,
     project: Project = Depends(check_project_edit),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     """Create a new artifact (owner or org admin only)."""
     try:
@@ -26,14 +27,14 @@ async def create_artifact(
             summary=artifact_data.summary,
             status="draft",
             version=1,
-            created_by="user",  # Would be agent name for agent-generated artifacts
+            created_by="user",
         )
         db.add(artifact)
-        db.commit()
-        db.refresh(artifact)
+        await db.commit()
+        await db.refresh(artifact)
         return ArtifactResponse.model_validate(artifact)
     except Exception as e:
-        db.rollback()
+        await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e)
@@ -44,10 +45,12 @@ async def create_artifact(
 async def get_project_artifacts(
     project_id: UUID,
     project: Project = Depends(check_project_edit),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     """Get all artifacts in project."""
-    artifacts = db.query(Artifact).filter(Artifact.project_id == project_id).all()
+    stmt = select(Artifact).where(Artifact.project_id == project_id)
+    result = await db.execute(stmt)
+    artifacts = result.scalars().all()
     return [ArtifactResponse.model_validate(a) for a in artifacts]
 
 
@@ -56,13 +59,15 @@ async def get_artifact(
     project_id: UUID,
     artifact_id: UUID,
     project: Project = Depends(check_project_edit),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     """Get artifact by ID."""
-    artifact = db.query(Artifact).filter(
+    stmt = select(Artifact).where(
         Artifact.id == artifact_id,
         Artifact.project_id == project_id
-    ).first()
+    )
+    result = await db.execute(stmt)
+    artifact = result.scalar_one_or_none()
     
     if not artifact:
         raise HTTPException(
@@ -79,13 +84,15 @@ async def update_artifact(
     artifact_id: UUID,
     artifact_data: ArtifactUpdate,
     project: Project = Depends(check_project_edit),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     """Update artifact (creates new version, owner or org admin only)."""
-    artifact = db.query(Artifact).filter(
+    stmt = select(Artifact).where(
         Artifact.id == artifact_id,
         Artifact.project_id == project_id
-    ).first()
+    )
+    result = await db.execute(stmt)
+    artifact = result.scalar_one_or_none()
     
     if not artifact:
         raise HTTPException(
@@ -111,11 +118,11 @@ async def update_artifact(
         for field, value in update_data.items():
             setattr(artifact, field, value)
         
-        db.commit()
-        db.refresh(artifact)
+        await db.commit()
+        await db.refresh(artifact)
         return ArtifactResponse.model_validate(artifact)
     except Exception as e:
-        db.rollback()
+        await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e)
@@ -127,14 +134,16 @@ async def get_artifact_versions(
     project_id: UUID,
     artifact_id: UUID,
     project: Project = Depends(check_project_edit),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     """Get all versions of an artifact."""
     # Verify artifact exists and belongs to project
-    artifact = db.query(Artifact).filter(
+    stmt = select(Artifact).where(
         Artifact.id == artifact_id,
         Artifact.project_id == project_id
-    ).first()
+    )
+    result = await db.execute(stmt)
+    artifact = result.scalar_one_or_none()
     
     if not artifact:
         raise HTTPException(
@@ -142,9 +151,11 @@ async def get_artifact_versions(
             detail="Artifact not found"
         )
     
-    versions = db.query(ArtifactVersion).filter(
+    stmt = select(ArtifactVersion).where(
         ArtifactVersion.artifact_id == artifact_id
-    ).order_by(ArtifactVersion.version).all()
+    ).order_by(ArtifactVersion.version)
+    result = await db.execute(stmt)
+    versions = result.scalars().all()
     
     return [ArtifactVersionResponse.model_validate(v) for v in versions]
 
@@ -155,14 +166,16 @@ async def get_artifact_version(
     artifact_id: UUID,
     version: int,
     project: Project = Depends(check_project_edit),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     """Get specific version of artifact."""
     # Verify artifact exists and belongs to project
-    artifact = db.query(Artifact).filter(
+    stmt = select(Artifact).where(
         Artifact.id == artifact_id,
         Artifact.project_id == project_id
-    ).first()
+    )
+    result = await db.execute(stmt)
+    artifact = result.scalar_one_or_none()
     
     if not artifact:
         raise HTTPException(
@@ -170,10 +183,12 @@ async def get_artifact_version(
             detail="Artifact not found"
         )
     
-    artifact_version = db.query(ArtifactVersion).filter(
+    stmt = select(ArtifactVersion).where(
         ArtifactVersion.artifact_id == artifact_id,
         ArtifactVersion.version == version
-    ).first()
+    )
+    result = await db.execute(stmt)
+    artifact_version = result.scalar_one_or_none()
     
     if not artifact_version:
         raise HTTPException(
@@ -190,13 +205,15 @@ async def revert_artifact(
     artifact_id: UUID,
     version: int,
     project: Project = Depends(check_project_edit),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     """Revert artifact to previous version (owner or org admin only)."""
-    artifact = db.query(Artifact).filter(
+    stmt = select(Artifact).where(
         Artifact.id == artifact_id,
         Artifact.project_id == project_id
-    ).first()
+    )
+    result = await db.execute(stmt)
+    artifact = result.scalar_one_or_none()
     
     if not artifact:
         raise HTTPException(
@@ -204,10 +221,12 @@ async def revert_artifact(
             detail="Artifact not found"
         )
     
-    artifact_version = db.query(ArtifactVersion).filter(
+    stmt = select(ArtifactVersion).where(
         ArtifactVersion.artifact_id == artifact_id,
         ArtifactVersion.version == version
-    ).first()
+    )
+    result = await db.execute(stmt)
+    artifact_version = result.scalar_one_or_none()
     
     if not artifact_version:
         raise HTTPException(
@@ -231,11 +250,11 @@ async def revert_artifact(
         artifact.content = artifact_version.content
         artifact.summary = artifact_version.summary
         
-        db.commit()
-        db.refresh(artifact)
+        await db.commit()
+        await db.refresh(artifact)
         return ArtifactResponse.model_validate(artifact)
     except Exception as e:
-        db.rollback()
+        await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e)
@@ -247,13 +266,15 @@ async def delete_artifact(
     project_id: UUID,
     artifact_id: UUID,
     project: Project = Depends(check_project_edit),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     """Delete artifact (owner or org admin only)."""
-    artifact = db.query(Artifact).filter(
+    stmt = select(Artifact).where(
         Artifact.id == artifact_id,
         Artifact.project_id == project_id
-    ).first()
+    )
+    result = await db.execute(stmt)
+    artifact = result.scalar_one_or_none()
     
     if not artifact:
         raise HTTPException(
@@ -262,16 +283,18 @@ async def delete_artifact(
         )
     
     try:
-        # Also delete all versions
-        db.query(ArtifactVersion).filter(
+        # Delete all versions first
+        stmt = sql_delete(ArtifactVersion).where(
             ArtifactVersion.artifact_id == artifact_id
-        ).delete()
+        )
+        await db.execute(stmt)
         
-        db.delete(artifact)
-        db.commit()
+        # Delete the artifact
+        await db.delete(artifact)
+        await db.commit()
         return {"message": "Artifact deleted successfully"}
     except Exception as e:
-        db.rollback()
+        await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e)

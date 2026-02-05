@@ -1,4 +1,5 @@
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
 from uuid import UUID
 from app.models import Organization, OrganizationMember, OrganizationMemberRole, User
 from app.schemas import OrganizationCreate, OrganizationUpdate
@@ -8,8 +9,8 @@ class OrganizationService:
     """Service for organization management."""
 
     @staticmethod
-    def create_organization(
-        db: Session,
+    async def create_organization(
+        db: AsyncSession,
         org_create: OrganizationCreate,
         owner_id: UUID
     ) -> Organization:
@@ -20,8 +21,8 @@ class OrganizationService:
             logo_url=org_create.logo_url,
         )
         db.add(org)
-        db.commit()
-        db.refresh(org)
+        await db.commit()
+        await db.refresh(org)
         
         # Add creator as admin
         member = OrganizationMember(
@@ -30,23 +31,27 @@ class OrganizationService:
             role=OrganizationMemberRole.ADMIN,
         )
         db.add(member)
-        db.commit()
+        await db.commit()
         
         return org
 
     @staticmethod
-    def get_organization(db: Session, org_id: UUID) -> Organization:
+    async def get_organization(db: AsyncSession, org_id: UUID) -> Organization:
         """Get organization by ID."""
-        return db.query(Organization).filter(Organization.id == org_id).first()
+        stmt = select(Organization).where(Organization.id == org_id)
+        result = await db.execute(stmt)
+        return result.scalar_one_or_none()
 
     @staticmethod
-    def update_organization(
-        db: Session,
+    async def update_organization(
+        db: AsyncSession,
         org_id: UUID,
         org_update: OrganizationUpdate
     ) -> Organization:
         """Update organization."""
-        org = db.query(Organization).filter(Organization.id == org_id).first()
+        stmt = select(Organization).where(Organization.id == org_id)
+        result = await db.execute(stmt)
+        org = result.scalar_one_or_none()
         
         if not org:
             raise ValueError("Organization not found")
@@ -55,33 +60,36 @@ class OrganizationService:
         for field, value in update_data.items():
             setattr(org, field, value)
         
-        db.commit()
-        db.refresh(org)
+        await db.commit()
+        await db.refresh(org)
         return org
 
     @staticmethod
-    def get_user_organizations(db: Session, user_id: UUID) -> list[Organization]:
+    async def get_user_organizations(db: AsyncSession, user_id: UUID) -> list[Organization]:
         """Get all organizations user is member of."""
-        organizations = db.query(Organization).join(
+        stmt = select(Organization).join(
             OrganizationMember
-        ).filter(
+        ).where(
             OrganizationMember.user_id == user_id
-        ).all()
-        return organizations
+        )
+        result = await db.execute(stmt)
+        return list(result.scalars().all())
 
     @staticmethod
-    def add_member(
-        db: Session,
+    async def add_member(
+        db: AsyncSession,
         org_id: UUID,
         user_id: UUID,
         role: OrganizationMemberRole = OrganizationMemberRole.EDITOR
     ) -> OrganizationMember:
         """Add user to organization."""
         # Check if already member
-        existing = db.query(OrganizationMember).filter(
+        stmt = select(OrganizationMember).where(
             OrganizationMember.organization_id == org_id,
             OrganizationMember.user_id == user_id
-        ).first()
+        )
+        result = await db.execute(stmt)
+        existing = result.scalar_one_or_none()
         
         if existing:
             raise ValueError("User is already a member of this organization")
@@ -92,41 +100,45 @@ class OrganizationService:
             role=role,
         )
         db.add(member)
-        db.commit()
-        db.refresh(member)
+        await db.commit()
+        await db.refresh(member)
         return member
 
     @staticmethod
-    def remove_member(db: Session, org_id: UUID, user_id: UUID) -> None:
+    async def remove_member(db: AsyncSession, org_id: UUID, user_id: UUID) -> None:
         """Remove user from organization."""
-        member = db.query(OrganizationMember).filter(
+        stmt = select(OrganizationMember).where(
             OrganizationMember.organization_id == org_id,
             OrganizationMember.user_id == user_id
-        ).first()
+        )
+        result = await db.execute(stmt)
+        member = result.scalar_one_or_none()
         
         if not member:
             raise ValueError("User is not a member of this organization")
         
-        db.delete(member)
-        db.commit()
+        await db.delete(member)
+        await db.commit()
 
     @staticmethod
-    def update_member_role(
-        db: Session,
+    async def update_member_role(
+        db: AsyncSession,
         org_id: UUID,
         user_id: UUID,
         role: OrganizationMemberRole
     ) -> OrganizationMember:
         """Update user role in organization."""
-        member = db.query(OrganizationMember).filter(
+        stmt = select(OrganizationMember).where(
             OrganizationMember.organization_id == org_id,
             OrganizationMember.user_id == user_id
-        ).first()
+        )
+        result = await db.execute(stmt)
+        member = result.scalar_one_or_none()
         
         if not member:
             raise ValueError("User is not a member of this organization")
         
         member.role = role
-        db.commit()
-        db.refresh(member)
+        await db.commit()
+        await db.refresh(member)
         return member

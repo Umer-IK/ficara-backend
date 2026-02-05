@@ -4,14 +4,25 @@ Token Usage Tracking Endpoints
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
 from uuid import UUID
 
-from app.models import User
+from app.models import User, OrganizationMember
 from app.routes.auth import get_current_user
 from app.config.database import get_db
 from app.services.token_usage_service import TokenUsageService
 
 router = APIRouter(prefix="/token-usage", tags=["Token Usage"])
+
+
+async def check_org_membership(db: AsyncSession, user_id: UUID, org_id: UUID) -> bool:
+    """Check if user is a member of the organization"""
+    stmt = select(OrganizationMember).where(
+        OrganizationMember.user_id == user_id,
+        OrganizationMember.organization_id == org_id
+    )
+    result = await db.execute(stmt)
+    return result.scalar_one_or_none() is not None
 
 
 @router.post("/log")
@@ -53,7 +64,7 @@ async def log_token_usage(
         return {
             "success": True,
             "log_id": str(log.id),
-            "cost_usd": float(log.cost_usd)
+            "cost_usd": float(log.cost_usd) if log.cost_usd else 0.0
         }
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -114,8 +125,10 @@ async def get_org_logs(
 ):
     """Get organization token logs"""
     
-    if str(current_user.organization_id) != str(org_id):
-        raise HTTPException(status_code=403, detail="Not your organization")
+    # Check if user is member of organization
+    is_member = await check_org_membership(db, current_user.id, org_id)
+    if not is_member:
+        raise HTTPException(status_code=403, detail="You are not a member of this organization")
     
     try:
         service = TokenUsageService(db)
@@ -140,8 +153,10 @@ async def get_org_aggregates(
 ):
     """Get organization token aggregates"""
     
-    if str(current_user.organization_id) != str(org_id):
-        raise HTTPException(status_code=403, detail="Not your organization")
+    # Check if user is member of organization
+    is_member = await check_org_membership(db, current_user.id, org_id)
+    if not is_member:
+        raise HTTPException(status_code=403, detail="You are not a member of this organization")
     
     try:
         service = TokenUsageService(db)
@@ -175,5 +190,52 @@ async def get_project_logs(
             offset=offset
         )
         return result
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/recalculate")
+async def recalculate_aggregates(
+    scope: str = Query(..., regex="^(user|organization)$"),
+    org_id: UUID = Query(None),
+    period: str = Query("daily", regex="^(daily|weekly|monthly)$"),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """Manually trigger aggregate recalculation for current user/org"""
+    
+    try:
+        service = TokenUsageService(db)
+        
+        if scope == "user":
+            aggregate = await service.recalculate_aggregates(
+                scope="user",
+                user_id=current_user.id,
+                period=period
+            )
+        else:
+            if not org_id:
+                raise HTTPException(status_code=400, detail="org_id is required for organization scope")
+            
+            # Check if user is member of organization
+            is_member = await check_org_membership(db, current_user.id, org_id)
+            if not is_member:
+                raise HTTPException(status_code=403, detail="You are not a member of this organization")
+            
+            aggregate = await service.recalculate_aggregates(
+                scope="organization",
+                organization_id=org_id,
+                period=period
+            )
+        
+        return {
+            "success": True,
+            "period": period,
+            "total_tokens": aggregate.total_tokens,
+            "total_cost_usd": float(aggregate.total_cost_usd) if aggregate.total_cost_usd else 0.0,
+            "api_calls": aggregate.api_call_count
+        }
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))

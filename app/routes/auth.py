@@ -1,9 +1,9 @@
 from fastapi import APIRouter, HTTPException, status, Depends
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 from datetime import timedelta
 from app.config.database import get_db
 from app.config.security import create_access_token
-from app.services import AuthService
+from app.services.auth_service import AuthService
 from app.schemas import LoginRequest, SignupRequest, TokenResponse, UserResponse
 from app.middleware.auth import get_current_user
 from app.models import User
@@ -14,11 +14,11 @@ router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 @router.post("/signup", response_model=TokenResponse)
 async def signup(
     signup_data: SignupRequest,
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     """Register a new user."""
     try:
-        user = AuthService.create_user(db, signup_data)
+        user = await AuthService.create_user(db, signup_data)
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -41,11 +41,11 @@ async def signup(
 @router.post("/login", response_model=TokenResponse)
 async def login(
     login_data: LoginRequest,
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     """Login user and return JWT token."""
     try:
-        user = AuthService.authenticate_user(db, login_data.email, login_data.password)
+        user = await AuthService.authenticate_user(db, login_data.email, login_data.password)
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

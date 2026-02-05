@@ -1,5 +1,5 @@
 from fastapi import APIRouter, HTTPException, status, Depends
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 from uuid import UUID
 from app.config.database import get_db
 from app.services import OrganizationService
@@ -21,11 +21,11 @@ router = APIRouter(prefix="/api/v1/organizations", tags=["organizations"])
 async def create_organization(
     org_data: OrganizationCreate,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     """Create a new organization."""
     try:
-        org = OrganizationService.create_organization(db, org_data, current_user.id)
+        org = await OrganizationService.create_organization(db, org_data, current_user.id)
         return OrganizationResponse.model_validate(org)
     except ValueError as e:
         raise HTTPException(
@@ -37,10 +37,10 @@ async def create_organization(
 @router.get("/user", response_model=list[OrganizationResponse])
 async def get_user_organizations(
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     """Get all organizations user is member of."""
-    orgs = OrganizationService.get_user_organizations(db, current_user.id)
+    orgs = await OrganizationService.get_user_organizations(db, current_user.id)
     return [OrganizationResponse.model_validate(org) for org in orgs]
 
 
@@ -58,11 +58,11 @@ async def update_organization(
     org_id: UUID,
     org_data: OrganizationUpdate,
     org: Organization = Depends(check_org_admin),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     """Update organization (admin only)."""
     try:
-        updated_org = OrganizationService.update_organization(db, org_id, org_data)
+        updated_org = await OrganizationService.update_organization(db, org_id, org_data)
         return OrganizationResponse.model_validate(updated_org)
     except ValueError as e:
         raise HTTPException(
@@ -76,11 +76,11 @@ async def add_member(
     org_id: UUID,
     member_data: OrganizationMemberCreate,
     org: Organization = Depends(check_org_admin),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     """Add member to organization (admin only)."""
     try:
-        member = OrganizationService.add_member(
+        member = await OrganizationService.add_member(
             db,
             org_id,
             member_data.user_id,
@@ -99,11 +99,11 @@ async def remove_member(
     org_id: UUID,
     user_id: UUID,
     org: Organization = Depends(check_org_admin),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     """Remove member from organization (admin only)."""
     try:
-        OrganizationService.remove_member(db, org_id, user_id)
+        await OrganizationService.remove_member(db, org_id, user_id)
         return {"message": "Member removed successfully"}
     except ValueError as e:
         raise HTTPException(
@@ -118,13 +118,13 @@ async def update_member_role(
     user_id: UUID,
     role_data: dict,
     org: Organization = Depends(check_org_admin),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     """Update member role (admin only)."""
     try:
         from app.schemas import OrganizationMemberRoleEnum
         role = OrganizationMemberRoleEnum(role_data.get("role"))
-        member = OrganizationService.update_member_role(db, org_id, user_id, role)
+        member = await OrganizationService.update_member_role(db, org_id, user_id, role)
         return OrganizationMemberResponse.model_validate(member)
     except ValueError as e:
         raise HTTPException(

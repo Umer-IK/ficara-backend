@@ -4,131 +4,21 @@ Tracks LLM API calls and calculates costs
 Includes background job for aggregation
 """
 
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 from uuid import UUID
 from datetime import datetime, timedelta
-from enum import Enum
 
-from sqlalchemy import Column, String, Integer, Float, DateTime, ForeignKey, Index
-from sqlalchemy.orm import relationship
-from sqlalchemy.dialects.postgresql import UUID as PG_UUID, JSON
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select, and_, desc, func
 
-from app.config.llm_models import calculate_cost, get_model_pricing
+from app.models.llm_and_tracking import TokenUsageLog, TokenUsageAggregate
+from app.config.llm_models import calculate_cost
 
-
-class TokenUsageScope(str, Enum):
-    """Scope of token usage"""
-    USER = "user"
-    ORGANIZATION = "organization"
-
-
-class TokenUsageLog:
-    """Individual token usage record (list view)"""
-    
-    __tablename__ = "token_usage_logs"
-    
-    id: UUID = Column(PG_UUID, primary_key=True, default=lambda: uuid4())
-    
-    # Scope identification
-    scope: str = Column(String(20), nullable=False)  # "user" or "organization"
-    user_id: UUID = Column(PG_UUID, ForeignKey("users.id"), nullable=True)
-    organization_id: UUID = Column(PG_UUID, ForeignKey("organizations.id"), nullable=True)
-    
-    # Project & context
-    project_id: UUID = Column(PG_UUID, ForeignKey("projects.id"), nullable=True)
-    
-    # LLM Details
-    provider: str = Column(String(50), nullable=False)  # "claude", "openai", "gemini"
-    model_id: str = Column(String(100), nullable=False)  # e.g., "gpt-4o"
-    
-    # Token counts
-    input_tokens: int = Column(Integer, nullable=False)
-    output_tokens: int = Column(Integer, nullable=False)
-    total_tokens: int = Column(Integer, nullable=False)
-    
-    # Cost (USD)
-    cost_usd: float = Column(Float, nullable=False)
-    
-    # Metadata
-    api_request_id: Optional[str] = Column(String(255), nullable=True)  # Provider's request ID
-    status: str = Column(String(20), default="success")  # "success", "error", "partial"
-    error_message: Optional[str] = Column(String(500), nullable=True)
-    
-    # Timestamps
-    created_at: datetime = Column(DateTime, default=datetime.utcnow, nullable=False)
-    
-    # Indexes for efficient querying
-    __table_args__ = (
-        Index('idx_user_created', 'user_id', 'created_at'),
-        Index('idx_org_created', 'organization_id', 'created_at'),
-        Index('idx_project_created', 'project_id', 'created_at'),
-        Index('idx_scope_created', 'scope', 'created_at'),
-    )
-
-
-class TokenUsageAggregate:
-    """Daily/weekly/monthly aggregated token usage"""
-    
-    __tablename__ = "token_usage_aggregates"
-    
-    id: UUID = Column(PG_UUID, primary_key=True, default=lambda: uuid4())
-    
-    # Scope
-    scope: str = Column(String(20), nullable=False)  # "user" or "organization"
-    user_id: UUID = Column(PG_UUID, ForeignKey("users.id"), nullable=True)
-    organization_id: UUID = Column(PG_UUID, ForeignKey("organizations.id"), nullable=True)
-    
-    # Aggregation period
-    period: str = Column(String(20), nullable=False)  # "daily", "weekly", "monthly"
-    period_start: datetime = Column(DateTime, nullable=False)
-    period_end: datetime = Column(DateTime, nullable=False)
-    
-    # Aggregated data
-    total_input_tokens: int = Column(Integer, default=0)
-    total_output_tokens: int = Column(Integer, default=0)
-    total_tokens: int = Column(Integer, default=0)
-    total_cost_usd: float = Column(Float, default=0.0)
-    
-    # Breakdown by provider
-    provider_breakdown: Dict[str, Any] = Column(JSON, nullable=True)
-    # Example:
-    # {
-    #   "claude": {
-    #     "input_tokens": 1000,
-    #     "output_tokens": 500,
-    #     "cost_usd": 10.5,
-    #     "models": {
-    #       "claude-3-5-sonnet-20241022": {
-    #         "cost_usd": 10.5,
-    #         "usage_count": 5
-    #       }
-    #     }
-    #   },
-    #   "openai": {...},
-    #   "gemini": {...}
-    # }
-    
-    # Metadata
-    api_call_count: int = Column(Integer, default=0)
-    error_count: int = Column(Integer, default=0)
-    success_count: int = Column(Integer, default=0)
-    created_at: datetime = Column(DateTime, default=datetime.utcnow)
-    updated_at: datetime = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
-    
-    __table_args__ = (
-        Index('idx_agg_user_period', 'user_id', 'period', 'period_start'),
-        Index('idx_agg_org_period', 'organization_id', 'period', 'period_start'),
-    )
-
-
-# ============================================================================
-# TOKEN USAGE SERVICE
-# ============================================================================
 
 class TokenUsageService:
     """Service to track and aggregate token usage"""
     
-    def __init__(self, db_session):
+    def __init__(self, db_session: AsyncSession):
         self.db = db_session
     
     async def log_token_usage(
@@ -165,7 +55,8 @@ class TokenUsageService:
                 cost_usd = calculate_cost(provider, model_id, input_tokens, output_tokens)
             except Exception as e:
                 # Log the error but don't fail
-                error_message = f"Cost calculation error: {str(e)}"
+                if not error_message:
+                    error_message = f"Cost calculation error: {str(e)}"
         
         # Create log record
         log = TokenUsageLog(
@@ -173,8 +64,8 @@ class TokenUsageService:
             user_id=user_id if scope == "user" else None,
             organization_id=organization_id if scope == "organization" else None,
             project_id=project_id,
-            provider=provider,
-            model_id=model_id,
+            provider=provider or "unknown",
+            model_id=model_id or "unknown",
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             total_tokens=total_tokens,
@@ -187,15 +78,13 @@ class TokenUsageService:
         
         self.db.add(log)
         await self.db.commit()
-        
-        # Queue background job to update aggregates
-        await self._queue_aggregation_job(scope, user_id, organization_id)
+        await self.db.refresh(log)
         
         return log
     
     async def get_usage_logs(
         self,
-        scope: str,
+        scope: str = None,
         user_id: Optional[UUID] = None,
         organization_id: Optional[UUID] = None,
         project_id: Optional[UUID] = None,
@@ -205,26 +94,37 @@ class TokenUsageService:
     ) -> Dict[str, Any]:
         """Get token usage logs (list view)"""
         
-        query = self.db.query(TokenUsageLog)
+        # Build base query
+        conditions = []
         
-        # Filter by scope
+        # Filter by scope and IDs
         if scope == "user" and user_id:
-            query = query.filter(TokenUsageLog.user_id == user_id)
+            conditions.append(TokenUsageLog.user_id == user_id)
         elif scope == "organization" and organization_id:
-            query = query.filter(TokenUsageLog.organization_id == organization_id)
+            conditions.append(TokenUsageLog.organization_id == organization_id)
         
         if project_id:
-            query = query.filter(TokenUsageLog.project_id == project_id)
+            conditions.append(TokenUsageLog.project_id == project_id)
         
         # Filter by date range
         start_date = datetime.utcnow() - timedelta(days=days)
-        query = query.filter(TokenUsageLog.created_at >= start_date)
+        conditions.append(TokenUsageLog.created_at >= start_date)
         
         # Get total count
-        total_count = await query.count()
+        count_stmt = select(func.count()).select_from(TokenUsageLog)
+        if conditions:
+            count_stmt = count_stmt.where(and_(*conditions))
+        result = await self.db.execute(count_stmt)
+        total_count = result.scalar() or 0
         
         # Get paginated results
-        logs = await query.order_by(TokenUsageLog.created_at.desc()).limit(limit).offset(offset).all()
+        stmt = select(TokenUsageLog)
+        if conditions:
+            stmt = stmt.where(and_(*conditions))
+        stmt = stmt.order_by(desc(TokenUsageLog.created_at)).limit(limit).offset(offset)
+        
+        result = await self.db.execute(stmt)
+        logs = result.scalars().all()
         
         return {
             "total": total_count,
@@ -238,9 +138,9 @@ class TokenUsageService:
                     "input_tokens": log.input_tokens,
                     "output_tokens": log.output_tokens,
                     "total_tokens": log.total_tokens,
-                    "cost_usd": log.cost_usd,
+                    "cost_usd": float(log.cost_usd) if log.cost_usd else 0.0,
                     "status": log.status,
-                    "created_at": log.created_at.isoformat(),
+                    "created_at": log.created_at.isoformat() if log.created_at else None,
                 }
                 for log in logs
             ]
@@ -255,45 +155,176 @@ class TokenUsageService:
     ) -> Dict[str, Any]:
         """Get aggregated usage by period"""
         
-        query = self.db.query(TokenUsageAggregate).filter(
-            TokenUsageAggregate.period == period
-        )
+        # Build query conditions
+        conditions = [TokenUsageAggregate.period == period]
         
         if scope == "user" and user_id:
-            query = query.filter(TokenUsageAggregate.user_id == user_id)
+            conditions.append(TokenUsageAggregate.user_id == user_id)
         elif scope == "organization" and organization_id:
-            query = query.filter(TokenUsageAggregate.organization_id == organization_id)
+            conditions.append(TokenUsageAggregate.organization_id == organization_id)
         
-        # Get last 12 periods
-        aggregates = await query.order_by(TokenUsageAggregate.period_start.desc()).limit(12).all()
+        # Build and execute query
+        stmt = select(TokenUsageAggregate).where(
+            and_(*conditions)
+        ).order_by(desc(TokenUsageAggregate.period_start)).limit(12)
+        
+        result = await self.db.execute(stmt)
+        aggregates = result.scalars().all()
+        
+        # Reverse to show chronological order
+        aggregates = list(reversed(aggregates))
         
         return {
             "period": period,
             "data": [
                 {
-                    "period_start": agg.period_start.isoformat(),
-                    "period_end": agg.period_end.isoformat(),
-                    "total_tokens": agg.total_tokens,
-                    "total_cost_usd": agg.total_cost_usd,
-                    "api_calls": agg.api_call_count,
-                    "success_count": agg.success_count,
-                    "error_count": agg.error_count,
+                    "period_start": agg.period_start.isoformat() if agg.period_start else None,
+                    "period_end": agg.period_end.isoformat() if agg.period_end else None,
+                    "total_tokens": agg.total_tokens or 0,
+                    "total_cost_usd": float(agg.total_cost_usd) if agg.total_cost_usd else 0.0,
+                    "api_calls": agg.api_call_count or 0,
+                    "success_count": agg.success_count or 0,
+                    "error_count": agg.error_count or 0,
                     "provider_breakdown": agg.provider_breakdown or {}
                 }
-                for agg in reversed(aggregates)
+                for agg in aggregates
             ]
         }
     
-    async def _queue_aggregation_job(
+    async def recalculate_aggregates(
         self,
         scope: str,
-        user_id: Optional[UUID],
-        organization_id: Optional[UUID]
-    ):
+        user_id: Optional[UUID] = None,
+        organization_id: Optional[UUID] = None,
+        period: str = "daily"
+    ) -> TokenUsageAggregate:
         """
-        Queue a background job to recalculate aggregates
-        This will be processed by Redis queue or similar
+        Recalculate aggregates for a specific period.
+        Called by background jobs.
         """
-        # TODO: Implement Redis queue integration
-        # For now, this is a placeholder
-        pass
+        now = datetime.utcnow()
+        
+        # Determine period boundaries
+        if period == "daily":
+            period_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            period_end = period_start + timedelta(days=1)
+        elif period == "weekly":
+            # Start of week (Monday)
+            period_start = now - timedelta(days=now.weekday())
+            period_start = period_start.replace(hour=0, minute=0, second=0, microsecond=0)
+            period_end = period_start + timedelta(weeks=1)
+        else:  # monthly
+            period_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+            # Next month
+            if now.month == 12:
+                period_end = period_start.replace(year=now.year + 1, month=1)
+            else:
+                period_end = period_start.replace(month=now.month + 1)
+        
+        # Build conditions for logs query
+        conditions = [
+            TokenUsageLog.created_at >= period_start,
+            TokenUsageLog.created_at < period_end
+        ]
+        
+        if scope == "user" and user_id:
+            conditions.append(TokenUsageLog.user_id == user_id)
+        elif scope == "organization" and organization_id:
+            conditions.append(TokenUsageLog.organization_id == organization_id)
+        
+        # Get logs for this period
+        stmt = select(TokenUsageLog).where(and_(*conditions))
+        result = await self.db.execute(stmt)
+        logs = result.scalars().all()
+        
+        # Calculate aggregates
+        total_input = sum(log.input_tokens or 0 for log in logs)
+        total_output = sum(log.output_tokens or 0 for log in logs)
+        total_cost = sum(float(log.cost_usd or 0) for log in logs)
+        success_count = sum(1 for log in logs if log.status == "success")
+        error_count = sum(1 for log in logs if log.status == "error")
+        
+        # Provider breakdown
+        provider_breakdown = {}
+        for log in logs:
+            provider = log.provider or "unknown"
+            if provider not in provider_breakdown:
+                provider_breakdown[provider] = {
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "cost_usd": 0.0,
+                    "api_calls": 0,
+                    "error_count": 0,
+                    "models": {}
+                }
+            
+            provider_breakdown[provider]["input_tokens"] += log.input_tokens or 0
+            provider_breakdown[provider]["output_tokens"] += log.output_tokens or 0
+            provider_breakdown[provider]["cost_usd"] += float(log.cost_usd or 0)
+            provider_breakdown[provider]["api_calls"] += 1
+            
+            if log.status == "error":
+                provider_breakdown[provider]["error_count"] += 1
+            
+            # Model breakdown
+            model = log.model_id or "unknown"
+            if model not in provider_breakdown[provider]["models"]:
+                provider_breakdown[provider]["models"][model] = {
+                    "cost_usd": 0.0,
+                    "usage_count": 0
+                }
+            provider_breakdown[provider]["models"][model]["cost_usd"] += float(log.cost_usd or 0)
+            provider_breakdown[provider]["models"][model]["usage_count"] += 1
+        
+        # Find existing aggregate record
+        existing_conditions = [
+            TokenUsageAggregate.period == period,
+            TokenUsageAggregate.period_start == period_start
+        ]
+        if scope == "user":
+            existing_conditions.append(TokenUsageAggregate.user_id == user_id)
+            existing_conditions.append(TokenUsageAggregate.organization_id.is_(None))
+        else:
+            existing_conditions.append(TokenUsageAggregate.organization_id == organization_id)
+            existing_conditions.append(TokenUsageAggregate.user_id.is_(None))
+        
+        stmt = select(TokenUsageAggregate).where(and_(*existing_conditions))
+        result = await self.db.execute(stmt)
+        existing = result.scalar_one_or_none()
+        
+        if existing:
+            existing.total_input_tokens = total_input
+            existing.total_output_tokens = total_output
+            existing.total_tokens = total_input + total_output
+            existing.total_cost_usd = total_cost
+            existing.api_call_count = len(logs)
+            existing.success_count = success_count
+            existing.error_count = error_count
+            existing.provider_breakdown = provider_breakdown
+            existing.updated_at = datetime.utcnow()
+            aggregate = existing
+        else:
+            aggregate = TokenUsageAggregate(
+                scope=scope,
+                user_id=user_id if scope == "user" else None,
+                organization_id=organization_id if scope == "organization" else None,
+                period=period,
+                period_start=period_start,
+                period_end=period_end,
+                total_input_tokens=total_input,
+                total_output_tokens=total_output,
+                total_tokens=total_input + total_output,
+                total_cost_usd=total_cost,
+                api_call_count=len(logs),
+                success_count=success_count,
+                error_count=error_count,
+                provider_breakdown=provider_breakdown,
+                created_at=datetime.utcnow(),
+                updated_at=datetime.utcnow()
+            )
+            self.db.add(aggregate)
+        
+        await self.db.commit()
+        await self.db.refresh(aggregate)
+        
+        return aggregate

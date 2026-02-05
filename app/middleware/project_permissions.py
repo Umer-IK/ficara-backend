@@ -1,19 +1,21 @@
 from fastapi import HTTPException, status, Depends
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
 from uuid import UUID
 from app.models import User, Project, OrganizationMember, OrganizationMemberRole
 from app.config.database import get_db
 from app.middleware.auth import get_current_user
-from app.services import ProjectService, OrganizationService
 
 
 async def check_project_access(
     project_id: UUID,
     user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ) -> Project:
     """Verify user has access to project."""
-    project = db.query(Project).filter(Project.id == project_id).first()
+    stmt = select(Project).where(Project.id == project_id)
+    result = await db.execute(stmt)
+    project = result.scalar_one_or_none()
     
     if not project:
         raise HTTPException(
@@ -27,10 +29,12 @@ async def check_project_access(
     
     # Check org access if it's an org project
     if project.organization_id:
-        membership = db.query(OrganizationMember).filter(
+        stmt = select(OrganizationMember).where(
             OrganizationMember.user_id == user.id,
             OrganizationMember.organization_id == project.organization_id
-        ).first()
+        )
+        result = await db.execute(stmt)
+        membership = result.scalar_one_or_none()
         
         if membership:
             return project
@@ -44,10 +48,12 @@ async def check_project_access(
 async def check_project_edit(
     project_id: UUID,
     user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ) -> Project:
     """Verify user can edit project."""
-    project = db.query(Project).filter(Project.id == project_id).first()
+    stmt = select(Project).where(Project.id == project_id)
+    result = await db.execute(stmt)
+    project = result.scalar_one_or_none()
     
     if not project:
         raise HTTPException(
@@ -61,11 +67,13 @@ async def check_project_edit(
     
     # Org admin can edit org projects
     if project.organization_id:
-        membership = db.query(OrganizationMember).filter(
+        stmt = select(OrganizationMember).where(
             OrganizationMember.user_id == user.id,
             OrganizationMember.organization_id == project.organization_id,
             OrganizationMember.role == OrganizationMemberRole.ADMIN
-        ).first()
+        )
+        result = await db.execute(stmt)
+        membership = result.scalar_one_or_none()
         
         if membership:
             return project

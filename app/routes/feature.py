@@ -1,5 +1,6 @@
 from fastapi import APIRouter, HTTPException, status, Depends
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
 from uuid import UUID
 from app.config.database import get_db
 from app.middleware.auth import get_current_user
@@ -16,7 +17,7 @@ async def create_feature(
     project_id: UUID,
     feature_data: FeatureCreate,
     project: Project = Depends(check_project_edit),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     """Create a new feature in project (owner or org admin only)."""
     try:
@@ -27,11 +28,11 @@ async def create_feature(
             status="experimental",
         )
         db.add(feature)
-        db.commit()
-        db.refresh(feature)
+        await db.commit()
+        await db.refresh(feature)
         return FeatureResponse.model_validate(feature)
     except Exception as e:
-        db.rollback()
+        await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e)
@@ -42,10 +43,12 @@ async def create_feature(
 async def get_project_features(
     project_id: UUID,
     project: Project = Depends(check_project_edit),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     """Get all features in project."""
-    features = db.query(Feature).filter(Feature.project_id == project_id).all()
+    stmt = select(Feature).where(Feature.project_id == project_id)
+    result = await db.execute(stmt)
+    features = result.scalars().all()
     return [FeatureResponse.model_validate(f) for f in features]
 
 
@@ -54,13 +57,15 @@ async def get_feature(
     project_id: UUID,
     feature_id: UUID,
     project: Project = Depends(check_project_edit),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     """Get feature by ID."""
-    feature = db.query(Feature).filter(
+    stmt = select(Feature).where(
         Feature.id == feature_id,
         Feature.project_id == project_id
-    ).first()
+    )
+    result = await db.execute(stmt)
+    feature = result.scalar_one_or_none()
     
     if not feature:
         raise HTTPException(
@@ -77,13 +82,15 @@ async def update_feature(
     feature_id: UUID,
     feature_data: FeatureUpdate,
     project: Project = Depends(check_project_edit),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     """Update feature (owner or org admin only)."""
-    feature = db.query(Feature).filter(
+    stmt = select(Feature).where(
         Feature.id == feature_id,
         Feature.project_id == project_id
-    ).first()
+    )
+    result = await db.execute(stmt)
+    feature = result.scalar_one_or_none()
     
     if not feature:
         raise HTTPException(
@@ -96,11 +103,11 @@ async def update_feature(
         for field, value in update_data.items():
             setattr(feature, field, value)
         
-        db.commit()
-        db.refresh(feature)
+        await db.commit()
+        await db.refresh(feature)
         return FeatureResponse.model_validate(feature)
     except Exception as e:
-        db.rollback()
+        await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e)
@@ -112,13 +119,15 @@ async def delete_feature(
     project_id: UUID,
     feature_id: UUID,
     project: Project = Depends(check_project_edit),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     """Delete feature (owner or org admin only)."""
-    feature = db.query(Feature).filter(
+    stmt = select(Feature).where(
         Feature.id == feature_id,
         Feature.project_id == project_id
-    ).first()
+    )
+    result = await db.execute(stmt)
+    feature = result.scalar_one_or_none()
     
     if not feature:
         raise HTTPException(
@@ -127,11 +136,11 @@ async def delete_feature(
         )
     
     try:
-        db.delete(feature)
-        db.commit()
+        await db.delete(feature)
+        await db.commit()
         return {"message": "Feature deleted successfully"}
     except Exception as e:
-        db.rollback()
+        await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(e)

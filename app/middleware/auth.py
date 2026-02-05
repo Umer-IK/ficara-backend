@@ -1,9 +1,10 @@
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
 from app.config.security import decode_token
-from app.config.database import SessionLocal, get_db
+from app.config.database import get_db
 from app.models import User
-from sqlalchemy.orm import Session
 from uuid import UUID
 
 security = HTTPBearer()
@@ -11,7 +12,7 @@ security = HTTPBearer()
 
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(security),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ) -> User:
     """Extract and validate current user from JWT token."""
     token = credentials.credentials
@@ -33,7 +34,10 @@ async def get_current_user(
         )
     
     try:
-        user = db.query(User).filter(User.id == UUID(user_id)).first()
+        # Use async query
+        stmt = select(User).where(User.id == UUID(user_id))
+        result = await db.execute(stmt)
+        user = result.scalar_one_or_none()
     except ValueError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
