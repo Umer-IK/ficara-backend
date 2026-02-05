@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.config.settings import settings
-from app.config.database import engine
+from app.config.database import Base, engine
 from app.models import User
 from app.routes import (
     auth_router,
@@ -13,10 +13,13 @@ from app.routes import (
     agent_router,
     decision_router,
     orchestration_router,
+    llm_models_router,
+    llm_config_router,
+    token_usage_router,
+    invitations_router,
 )
 
 # Create all tables
-Base = type(User).__bases__[0]  # Get declarative_base from User
 Base.metadata.create_all(bind=engine)
 
 app = FastAPI(
@@ -44,6 +47,10 @@ app.include_router(artifact_router)
 app.include_router(agent_router)
 app.include_router(decision_router)
 app.include_router(orchestration_router)
+app.include_router(llm_models_router)
+app.include_router(llm_config_router)
+app.include_router(token_usage_router)
+app.include_router(invitations_router)
 
 @app.get("/")
 def read_root():

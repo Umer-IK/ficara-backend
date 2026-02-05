@@ -217,6 +217,16 @@ def get_default_model(provider: LLMProvider) -> ModelConfig:
     return DEFAULT_MODELS_BY_PROVIDER[provider]
 
 
+def validate_model_for_provider(provider: str, model_id: str) -> bool:
+    """Return True if model_id is a valid model for the given provider (string)."""
+    try:
+        p = LLMProvider(provider)
+    except ValueError:
+        return False
+    models = get_models_by_provider(p)
+    return any(m.model_id == model_id for m in models)
+
+
 def get_all_providers() -> List[LLMProvider]:
     """Get all available providers"""
     return list(MODELS_BY_PROVIDER.keys())
@@ -247,6 +257,25 @@ def calculate_token_cost(
         output_cost.quantize(Decimal("0.0001")),
         total_cost.quantize(Decimal("0.0001"))
     )
+
+
+def calculate_cost(
+    provider: str,
+    model_id: str,
+    input_tokens: int,
+    output_tokens: int
+) -> float:
+    """Return total cost in USD for the given usage. Returns 0.0 if model not found."""
+    result = calculate_token_cost(model_id, input_tokens, output_tokens)
+    if result is None:
+        return 0.0
+    _, _, total = result
+    return float(total)
+
+
+def get_model_pricing() -> Dict[str, ModelConfig]:
+    """Return mapping of model_id to ModelConfig for pricing lookup."""
+    return MODELS_BY_ID
 
 
 # ============================================================================

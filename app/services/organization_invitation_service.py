@@ -4,7 +4,7 @@ Handles org invitations with 7-day expiry and automatic org joining
 """
 
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import Any, Dict, Optional
 from uuid import UUID, uuid4
 from enum import Enum
 

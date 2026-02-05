@@ -22,6 +22,7 @@ class User(Base):
     # Relationships
     org_memberships = relationship("OrganizationMember", back_populates="user")
     projects = relationship("Project", back_populates="owner")
+    llm_config = relationship("UserLLMConfig", back_populates="user", uselist=False)
 
 
 class Organization(Base):
@@ -42,6 +43,7 @@ class Organization(Base):
     # Relationships
     members = relationship("OrganizationMember", back_populates="organization", cascade="all, delete-orphan")
     projects = relationship("Project", back_populates="organization")
+    llm_config = relationship("OrganizationLLMConfig", back_populates="organization", uselist=False)
 
 
 class OrganizationMemberRole(str, PyEnum):

@@ -11,6 +11,7 @@ from app.models.base import (
     ArtifactStatus,
     ArtifactVersion,
 )
+from app.models.llm_and_tracking import UserLLMConfig, OrganizationLLMConfig
 
 __all__ = [
     "User",
@@ -24,4 +25,6 @@ __all__ = [
     "ArtifactType",
     "ArtifactStatus",
     "ArtifactVersion",
+    "UserLLMConfig",
+    "OrganizationLLMConfig",
 ]
