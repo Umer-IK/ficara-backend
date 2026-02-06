@@ -9,6 +9,7 @@ from app.services.orchestration_service import (
     AgentExecutionStatus,
     AgentExecutionResult,
     OrchestrationPlan,
+    CriticResult,
 )
 
 __all__ = [
@@ -23,4 +24,5 @@ __all__ = [
     "AgentExecutionStatus",
     "AgentExecutionResult",
     "OrchestrationPlan",
+    "CriticResult",
 ]

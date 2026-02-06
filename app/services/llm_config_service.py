@@ -6,67 +6,22 @@ Priority: User Level > Organization Level > ERROR (strict, no env var fallback)
 
 from typing import Tuple, Optional, Dict, Any
 from uuid import UUID
-from datetime import datetime
 from enum import Enum
 import os
 
-from sqlalchemy import Column, String, Boolean, DateTime, ForeignKey, UniqueConstraint
-from sqlalchemy.orm import relationship
-from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy import select
 from cryptography.fernet import Fernet, InvalidToken
 
+from app.models import UserLLMConfig, OrganizationLLMConfig
+
 # ============================================================================
-# DATABASE MODELS
+# ENUMS
 # ============================================================================
 
 class LLMProvider(str, Enum):
     CLAUDE = "claude"
     OPENAI = "openai"
     GEMINI = "gemini"
-
-
-class OrganizationLLMConfig:
-    """Organization-level LLM API key configuration"""
-    
-    __tablename__ = "organization_llm_configs"
-    
-    id: UUID = Column(PG_UUID, primary_key=True, default=lambda: uuid4())
-    organization_id: UUID = Column(PG_UUID, ForeignKey("organizations.id"), nullable=False)
-    provider: str = Column(String(50), nullable=False)  # "claude", "openai", "gemini"
-    api_key_encrypted: str = Column(String(1000), nullable=False)  # Encrypted
-    is_active: bool = Column(Boolean, default=True)
-    created_at: datetime = Column(DateTime, default=datetime.utcnow, nullable=False)
-    updated_at: datetime = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
-    created_by_user_id: UUID = Column(PG_UUID, ForeignKey("users.id"), nullable=False)
-    
-    # Relationship
-    organization = relationship("Organization", back_populates="llm_configs")
-    
-    __table_args__ = (
-        UniqueConstraint('organization_id', 'is_active', name='uq_org_active_config'),
-    )
-
-
-class UserLLMConfig:
-    """User-level LLM API key configuration (overrides org level)"""
-    
-    __tablename__ = "user_llm_configs"
-    
-    id: UUID = Column(PG_UUID, primary_key=True, default=lambda: uuid4())
-    user_id: UUID = Column(PG_UUID, ForeignKey("users.id"), nullable=False, unique=True)
-    organization_id: UUID = Column(PG_UUID, ForeignKey("organizations.id"), nullable=False)
-    provider: str = Column(String(50), nullable=False)  # "claude", "openai", "gemini"
-    api_key_encrypted: str = Column(String(1000), nullable=False)  # Encrypted
-    is_active: bool = Column(Boolean, default=True)
-    created_at: datetime = Column(DateTime, default=datetime.utcnow, nullable=False)
-    updated_at: datetime = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
-    
-    # Relationship
-    user = relationship("User", back_populates="llm_config")
-    
-    __table_args__ = (
-        UniqueConstraint('user_id', 'is_active', name='uq_user_active_config'),
-    )
 
 
 # ============================================================================
@@ -188,20 +143,24 @@ class LLMConfigService:
         """
         
         # Priority 1: User Level Configuration
-        user_config = await self.db.query(UserLLMConfig).filter(
+        stmt = select(UserLLMConfig).where(
             UserLLMConfig.user_id == user_id,
             UserLLMConfig.is_active == True
-        ).first()
+        )
+        result = await self.db.execute(stmt)
+        user_config = result.scalar_one_or_none()
         
         if user_config:
             decrypted_key = self.encryption.decrypt(user_config.api_key_encrypted)
             return (user_config.provider, decrypted_key)
         
         # Priority 2: Organization Level Configuration
-        org_config = await self.db.query(OrganizationLLMConfig).filter(
+        stmt = select(OrganizationLLMConfig).where(
             OrganizationLLMConfig.organization_id == org_id,
             OrganizationLLMConfig.is_active == True
-        ).first()
+        )
+        result = await self.db.execute(stmt)
+        org_config = result.scalar_one_or_none()
         
         if org_config:
             decrypted_key = self.encryption.decrypt(org_config.api_key_encrypted)
@@ -235,15 +194,18 @@ class LLMConfigService:
         Shows which level (if any) is currently configured.
         """
         
-        user_config = await self.db.query(UserLLMConfig).filter(
+        stmt = select(UserLLMConfig).where(
             UserLLMConfig.user_id == user_id,
             UserLLMConfig.is_active == True
-        ).first()
-        
-        org_config = await self.db.query(OrganizationLLMConfig).filter(
+        )
+        result = await self.db.execute(stmt)
+        user_config = result.scalar_one_or_none()
+        stmt = select(OrganizationLLMConfig).where(
             OrganizationLLMConfig.organization_id == org_id,
             OrganizationLLMConfig.is_active == True
-        ).first()
+        )
+        result = await self.db.execute(stmt)
+        org_config = result.scalar_one_or_none()
         
         return {
             "is_configured": user_config is not None or org_config is not None,
@@ -259,7 +221,7 @@ class LLMConfigService:
                     "configured": org_config is not None,
                     "provider": org_config.provider if org_config else None,
                     "created_at": org_config.created_at if org_config else None,
-                    "created_by_user_id": str(org_config.created_by_user_id) if org_config else None,
+                    "created_by_user_id": str(org_config.set_by_user_id) if org_config else None,
                     "priority": "Medium - Organization default (if user level not set)"
                 }
             },
@@ -290,9 +252,10 @@ class LLMConfigService:
     async def set_user_llm_config(
         self,
         user_id: UUID,
-        org_id: UUID,
         provider: str,
-        api_key: str
+        api_key: str,
+        model_id: str,
+        org_id: Optional[UUID] = None,
     ) -> Dict[str, Any]:
         """Set user-level LLM configuration"""
         
@@ -308,18 +271,17 @@ class LLMConfigService:
         encrypted_key = self.encryption.encrypt(api_key)
         
         # Deactivate any existing user config
-        existing = await self.db.query(UserLLMConfig).filter(
-            UserLLMConfig.user_id == user_id
-        ).all()
-        
+        stmt = select(UserLLMConfig).where(UserLLMConfig.user_id == user_id)
+        result = await self.db.execute(stmt)
+        existing = result.scalars().all()
         for config in existing:
             config.is_active = False
         
-        # Create new config
+        # Create new config (UserLLMConfig has no organization_id)
         new_config = UserLLMConfig(
             user_id=user_id,
-            organization_id=org_id,
             provider=provider,
+            model_id=model_id,
             api_key_encrypted=encrypted_key,
             is_active=True
         )
@@ -331,6 +293,7 @@ class LLMConfigService:
             "status": "configured",
             "level": "user",
             "provider": provider,
+            "model_id": model_id,
             "message": f"Personal LLM configuration set to {provider}",
             "next_steps": [
                 "You can now generate artifacts",
@@ -344,7 +307,8 @@ class LLMConfigService:
         org_id: UUID,
         admin_user_id: UUID,
         provider: str,
-        api_key: str
+        api_key: str,
+        model_id: str,
     ) -> Dict[str, Any]:
         """Set organization-level LLM configuration (admin only)"""
         
@@ -360,10 +324,11 @@ class LLMConfigService:
         encrypted_key = self.encryption.encrypt(api_key)
         
         # Deactivate any existing org config
-        existing = await self.db.query(OrganizationLLMConfig).filter(
+        stmt = select(OrganizationLLMConfig).where(
             OrganizationLLMConfig.organization_id == org_id
-        ).all()
-        
+        )
+        result = await self.db.execute(stmt)
+        existing = result.scalars().all()
         for config in existing:
             config.is_active = False
         
@@ -371,9 +336,10 @@ class LLMConfigService:
         new_config = OrganizationLLMConfig(
             organization_id=org_id,
             provider=provider,
+            model_id=model_id,
             api_key_encrypted=encrypted_key,
             is_active=True,
-            created_by_user_id=admin_user_id
+            set_by_user_id=admin_user_id
         )
         
         self.db.add(new_config)
@@ -383,6 +349,7 @@ class LLMConfigService:
             "status": "configured",
             "level": "organization",
             "provider": provider,
+            "model_id": model_id,
             "message": f"Organization LLM configuration set to {provider}",
             "next_steps": [
                 "All team members can now generate artifacts",
@@ -391,16 +358,31 @@ class LLMConfigService:
             ]
         }
     
+    async def set_org_llm_config(
+        self,
+        org_id: UUID,
+        provider: str,
+        api_key: str,
+        model_id: str,
+        set_by_user_id: UUID,
+    ) -> Dict[str, Any]:
+        """Set organization-level LLM config (alias for route compatibility)."""
+        return await self.set_organization_llm_config(
+            org_id=org_id,
+            admin_user_id=set_by_user_id,
+            provider=provider,
+            api_key=api_key,
+            model_id=model_id,
+        )
+    
     async def remove_user_llm_config(self, user_id: UUID) -> Dict[str, Any]:
         """Remove user-level LLM configuration"""
         
-        config = await self.db.query(UserLLMConfig).filter(
-            UserLLMConfig.user_id == user_id
-        ).first()
-        
+        stmt = select(UserLLMConfig).where(UserLLMConfig.user_id == user_id)
+        result = await self.db.execute(stmt)
+        config = result.scalar_one_or_none()
         if not config:
             raise ValueError("No user-level LLM configuration found")
-        
         await self.db.delete(config)
         await self.db.commit()
         
@@ -418,13 +400,13 @@ class LLMConfigService:
     ) -> Dict[str, Any]:
         """Remove organization-level LLM configuration (admin only)"""
         
-        config = await self.db.query(OrganizationLLMConfig).filter(
+        stmt = select(OrganizationLLMConfig).where(
             OrganizationLLMConfig.organization_id == org_id
-        ).first()
-        
+        )
+        result = await self.db.execute(stmt)
+        config = result.scalar_one_or_none()
         if not config:
             raise ValueError("No organization-level LLM configuration found")
-        
         await self.db.delete(config)
         await self.db.commit()
         

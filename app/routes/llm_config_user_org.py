@@ -4,6 +4,7 @@ User & Organization LLM Configuration Endpoints
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from uuid import UUID
 
@@ -71,10 +72,9 @@ async def get_user_config(
 ):
     """Get user LLM configuration"""
     
-    config = await db.query(UserLLMConfig).filter(
-        UserLLMConfig.user_id == current_user.id
-    ).first()
-    
+    stmt = select(UserLLMConfig).where(UserLLMConfig.user_id == current_user.id)
+    result = await db.execute(stmt)
+    config = result.scalar_one_or_none()
     if not config:
         return {"configured": False}
     
@@ -92,10 +92,9 @@ async def delete_user_config(
 ):
     """Delete user LLM configuration"""
     
-    config = await db.query(UserLLMConfig).filter(
-        UserLLMConfig.user_id == current_user.id
-    ).first()
-    
+    stmt = select(UserLLMConfig).where(UserLLMConfig.user_id == current_user.id)
+    result = await db.execute(stmt)
+    config = result.scalar_one_or_none()
     if not config:
         raise HTTPException(status_code=404, detail="Configuration not found")
     
@@ -163,10 +162,11 @@ async def get_org_config(
     if str(current_user.organization_id) != str(org_id):
         raise HTTPException(status_code=403, detail="Not your organization")
     
-    config = await db.query(OrganizationLLMConfig).filter(
+    stmt = select(OrganizationLLMConfig).where(
         OrganizationLLMConfig.organization_id == org_id
-    ).first()
-    
+    )
+    result = await db.execute(stmt)
+    config = result.scalar_one_or_none()
     if not config:
         return {"configured": False}
     
@@ -191,10 +191,11 @@ async def delete_org_config(
     if not current_user.is_org_admin:
         raise HTTPException(status_code=403, detail="Admin access required")
     
-    config = await db.query(OrganizationLLMConfig).filter(
+    stmt = select(OrganizationLLMConfig).where(
         OrganizationLLMConfig.organization_id == org_id
-    ).first()
-    
+    )
+    result = await db.execute(stmt)
+    config = result.scalar_one_or_none()
     if not config:
         raise HTTPException(status_code=404, detail="Configuration not found")
     

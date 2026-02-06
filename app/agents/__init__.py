@@ -4,7 +4,8 @@ from app.agents.openai_agent import OpenAIAgent
 from app.agents.gemini_agent import GeminiAgent
 from app.agents.mock_agent import MockAgent
 from app.agents.factory import AgentFactory
-from app.agents.roles import AgentRole, RoleBasedAgent
+from app.agents.roles import AgentRole, RoleBasedAgent, ROLE_TO_ARTIFACT, get_artifact_schema
+from app.agents.schemas import ARTIFACT_SCHEMAS, get_schema, get_schema_description
 
 __all__ = [
     "BaseAgent",
@@ -17,4 +18,9 @@ __all__ = [
     "AgentFactory",
     "AgentRole",
     "RoleBasedAgent",
+    "ROLE_TO_ARTIFACT",
+    "get_artifact_schema",
+    "ARTIFACT_SCHEMAS",
+    "get_schema",
+    "get_schema_description",
 ]

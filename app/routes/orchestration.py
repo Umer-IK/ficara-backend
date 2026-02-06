@@ -1,6 +1,7 @@
 from fastapi import APIRouter, HTTPException, status, Depends, BackgroundTasks
 from fastapi.responses import StreamingResponse
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
 from uuid import UUID
 from pydantic import BaseModel
 from typing import Optional, List
@@ -10,6 +11,7 @@ from app.middleware.auth import get_current_user
 from app.middleware.project_permissions import check_project_access
 from app.models import User, Project, Artifact, ArtifactStatus
 from app.services import OrchestrationService, OrchestrationPlan, AgentExecutionResult
+from app.services.llm_config_service import LLMNotConfiguredError
 from app.schemas import ArtifactTypeEnum
 
 router = APIRouter(prefix="/api/v1/projects", tags=["orchestration"])
@@ -17,7 +19,7 @@ router = APIRouter(prefix="/api/v1/projects", tags=["orchestration"])
 
 class GenerateArtifactsRequest(BaseModel):
     """Request to generate artifacts for project."""
-    use_mock: bool = True  # Use mock agents for demo
+    use_mock: bool = False  # Use real LLM agents by default
     include_recommended: bool = True  # Include recommended artifacts
 
 
@@ -47,7 +49,7 @@ async def generate_artifacts(
     request: GenerateArtifactsRequest,
     project: Project = Depends(check_project_access),
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     """
     Generate artifacts for a project using orchestration service.
@@ -61,11 +63,10 @@ async def generate_artifacts(
     """
     try:
         # Get existing artifacts
-        existing_artifacts = {
-            a.type for a in db.query(Artifact).filter(
-                Artifact.project_id == project_id
-            ).all()
-        }
+        stmt = select(Artifact).where(Artifact.project_id == project_id)
+        result = await db.execute(stmt)
+        artifacts = result.scalars().all()
+        existing_artifacts = {a.type for a in artifacts}
 
         # Create orchestration plan
         plan = OrchestrationService.create_orchestration_plan(
@@ -91,11 +92,13 @@ async def generate_artifacts(
         for result in results:
             if result.content:
                 # Check if artifact already exists
-                existing = db.query(Artifact).filter(
+                stmt = select(Artifact).where(
                     Artifact.project_id == project_id,
                     Artifact.type == result.artifact_type,
                     Artifact.feature_id.is_(None)  # Project-level artifact
-                ).first()
+                )
+                existing_result = await db.execute(stmt)
+                existing = existing_result.scalar_one_or_none()
 
                 if existing:
                     # Update existing artifact
@@ -114,7 +117,7 @@ async def generate_artifacts(
                     db.add(artifact)
                 saved_count += 1
 
-        db.commit()
+        await db.commit()
 
         # Format results
         formatted_results = [
@@ -148,6 +151,20 @@ async def generate_artifacts(
             summary=summary
         )
 
+    except LLMNotConfiguredError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "error": "LLM_NOT_CONFIGURED",
+                "message": "LLM provider not configured",
+                "details": e.details,
+                "instructions": [
+                    "Please configure an LLM API key to generate artifacts",
+                    "Option 1: Set your personal API key in Settings → LLM Configuration",
+                    "Option 2: Ask your organization admin to configure an org-level API key"
+                ]
+            }
+        )
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -159,18 +176,17 @@ async def generate_artifacts(
 async def plan_artifacts(
     project_id: UUID,
     project: Project = Depends(check_project_access),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     """
     Create execution plan without running agents.
     Useful for previewing what will be generated.
     """
     try:
-        existing_artifacts = {
-            a.type for a in db.query(Artifact).filter(
-                Artifact.project_id == project_id
-            ).all()
-        }
+        stmt = select(Artifact).where(Artifact.project_id == project_id)
+        result = await db.execute(stmt)
+        artifacts = result.scalars().all()
+        existing_artifacts = {a.type for a in artifacts}
 
         plan = OrchestrationService.create_orchestration_plan(
             project_id=project_id,
@@ -203,7 +219,7 @@ async def regenerate_artifact(
     artifact_type: str,
     project: Project = Depends(check_project_access),
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: AsyncSession = Depends(get_db)
 ):
     """
     Regenerate a single artifact using orchestration service.
@@ -219,10 +235,11 @@ async def regenerate_artifact(
         artifact_enum = ArtifactTypeEnum(artifact_type)
 
         # Get existing artifacts for context
+        stmt = select(Artifact).where(Artifact.project_id == project_id)
+        result = await db.execute(stmt)
+        artifacts = result.scalars().all()
         existing_artifacts = {}
-        for a in db.query(Artifact).filter(
-            Artifact.project_id == project_id
-        ).all():
+        for a in artifacts:
             if a.type != artifact_enum:
                 existing_artifacts[a.type] = a.content
 
@@ -232,17 +249,19 @@ async def regenerate_artifact(
             db=db,
             user_id=current_user.id,
             org_id=project.organization_id,
-            use_mock=True,  # Default to mock for now
+            use_mock=False,  # Use real LLM by default
             requirements=project.description or "",
             existing_artifacts=existing_artifacts
         )
 
         if result.content:
             # Save artifact
-            existing = db.query(Artifact).filter(
+            stmt = select(Artifact).where(
                 Artifact.project_id == project_id,
                 Artifact.type == artifact_enum
-            ).first()
+            )
+            existing_result = await db.execute(stmt)
+            existing = existing_result.scalar_one_or_none()
 
             if existing:
                 existing.version += 1
@@ -256,7 +275,7 @@ async def regenerate_artifact(
                 )
                 db.add(artifact)
 
-            db.commit()
+            await db.commit()
 
         return ExecutionResultResponse(
             artifact_type=str(result.artifact_type),
@@ -268,6 +287,20 @@ async def regenerate_artifact(
             error=result.error
         )
 
+    except LLMNotConfiguredError as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "error": "LLM_NOT_CONFIGURED",
+                "message": "LLM provider not configured",
+                "details": e.details,
+                "instructions": [
+                    "Please configure an LLM API key to regenerate artifacts",
+                    "Option 1: Set your personal API key in Settings → LLM Configuration",
+                    "Option 2: Ask your organization admin to configure an org-level API key"
+                ]
+            }
+        )
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

@@ -1,3 +1,9 @@
+from dotenv import load_dotenv
+
+# Load .env and .env.local into os.environ (local overrides)
+load_dotenv(".env")
+load_dotenv(".env.local")
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.config.settings import settings

@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from typing import Optional
+from typing import Optional, Dict, Any
 from pydantic import BaseModel
 
 
@@ -8,6 +8,8 @@ class AgentRequest(BaseModel):
     prompt: str
     max_tokens: int = 4000
     temperature: float = 0.7
+    json_schema: Optional[Dict[str, Any]] = None  # For structured output
+    system_prompt: Optional[str] = None  # System prompt for role
 
 
 class AgentResponse(BaseModel):
@@ -16,6 +18,7 @@ class AgentResponse(BaseModel):
     model: str
     tokens_used: int
     cost_estimate: float  # For tracking cost
+    raw_response: Optional[Dict[str, Any]] = None  # For debugging
 
 
 class BaseAgent(ABC):
@@ -46,6 +49,24 @@ class BaseAgent(ABC):
         pass
 
     @abstractmethod
+    async def generate_structured(
+        self, 
+        request: AgentRequest,
+        schema: Dict[str, Any]
+    ) -> AgentResponse:
+        """
+        Generate structured JSON response from LLM.
+        
+        Args:
+            request: AgentRequest with prompt and parameters
+            schema: JSON schema to enforce
+            
+        Returns:
+            AgentResponse with JSON content conforming to schema
+        """
+        pass
+
+    @abstractmethod
     def validate_api_key(self) -> bool:
         """Validate API key is valid (not expired, has access, etc)."""
         pass
@@ -54,3 +75,7 @@ class BaseAgent(ABC):
     def estimate_cost(self, prompt_tokens: int, completion_tokens: int) -> float:
         """Estimate cost for token usage."""
         pass
+
+    def get_provider_name(self) -> str:
+        """Get the name of the LLM provider."""
+        return self.__class__.__name__.replace("Agent", "").lower()

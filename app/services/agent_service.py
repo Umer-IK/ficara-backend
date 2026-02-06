@@ -3,9 +3,11 @@ import json
 from app.agents.factory import AgentFactory
 from app.agents.roles import AgentRole, RoleBasedAgent
 from app.agents.mock_agent import MockAgent
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
 from uuid import UUID
 from app.models import Organization, User
+from app.services.llm_config_service import LLMConfigService, LLMNotConfiguredError
 
 
 class AgentService:
@@ -13,12 +15,15 @@ class AgentService:
 
     @staticmethod
     def get_agent_for_project(
-        db: Session,
+        db,  # AsyncSession - always async now
         user_id: UUID,
         org_id: Optional[UUID] = None,
         use_mock: bool = False
     ) -> RoleBasedAgent:
         """
+        DEPRECATED: Use get_agent_for_project_async instead.
+        This method is kept for backward compatibility but should not be used.
+        
         Get appropriate agent for project based on available API keys.
         
         Priority:
@@ -27,7 +32,7 @@ class AgentService:
         3. Env default API key
         
         Args:
-            db: Database session
+            db: Database session (AsyncSession)
             user_id: User ID
             org_id: Organization ID (optional)
             use_mock: Force use of mock agent for testing
@@ -35,33 +40,68 @@ class AgentService:
         Returns:
             RoleBasedAgent initialized with appropriate LLM
         """
+        # This is deprecated - always return a basic agent or mock
+        # Real implementation should use async version
         if use_mock:
             return RoleBasedAgent(MockAgent(), AgentRole.DESIGNER)
         
-        # Get user's API key (if implemented in User model)
-        user_api_key = None  # TODO: Implement user-level API keys
-        
-        # Get org API key
-        org_api_key = None
-        if org_id:
-            org = db.query(Organization).filter(Organization.id == org_id).first()
-            if org:
-                # TODO: Determine which API key to use based on priority
-                org_api_key = org.claude_api_key or org.openai_api_key or org.gemini_api_key
-        
-        # Use AgentFactory to create agent
+        # Use AgentFactory to create agent with default settings
         try:
-            if user_api_key:
-                base_agent = AgentFactory.create_agent(api_key=user_api_key)
-            elif org_api_key:
-                base_agent = AgentFactory.create_agent(api_key=org_api_key)
-            else:
-                base_agent = AgentFactory.create_agent()
+            base_agent = AgentFactory.create_agent()
         except ValueError:
             # Fallback to mock agent if no API keys available
             base_agent = MockAgent()
         
         return RoleBasedAgent(base_agent, AgentRole.DESIGNER)
+
+    @staticmethod
+    async def get_agent_for_project_async(
+        db: AsyncSession,
+        user_id: UUID,
+        org_id: Optional[UUID] = None,
+        use_mock: bool = False
+    ) -> RoleBasedAgent:
+        """
+        Async version: Get appropriate agent for project based on encrypted LLM config.
+        
+        Uses LLMConfigService to get decrypted API keys from:
+        1. User-level LLM config (priority)
+        2. Organization-level LLM config (fallback)
+        3. Raises LLMNotConfiguredError if neither is set
+        
+        Args:
+            db: Async database session
+            user_id: User ID
+            org_id: Organization ID (optional)
+            use_mock: Force use of mock agent for testing
+            
+        Returns:
+            RoleBasedAgent initialized with appropriate LLM
+            
+        Raises:
+            LLMNotConfiguredError: If no LLM config is set at user or org level
+        """
+        if use_mock:
+            return RoleBasedAgent(MockAgent(), AgentRole.DESIGNER)
+        
+        # Use LLMConfigService to get decrypted API key
+        llm_service = LLMConfigService(db)
+        
+        try:
+            provider, api_key = await llm_service.get_llm_config(user_id, org_id)
+            
+            # Create agent with decrypted API key
+            base_agent = AgentFactory.create_agent(api_key=api_key, provider=provider)
+            return RoleBasedAgent(base_agent, AgentRole.DESIGNER)
+            
+        except LLMNotConfiguredError:
+            # Re-raise to let the controller handle with proper error message
+            raise
+        except ValueError as e:
+            # Invalid API key or provider - use mock as fallback
+            print(f"Warning: Failed to create LLM agent: {e}. Using mock.")
+            base_agent = MockAgent()
+            return RoleBasedAgent(base_agent, AgentRole.DESIGNER)
 
     @staticmethod
     def parse_agent_response_json(response_content: str) -> dict:
@@ -162,7 +202,12 @@ class AgentService:
         if previous_artifacts:
             prompt += "\n\nPrevious Artifacts for Reference:"
             for artifact_type, artifact_content in previous_artifacts.items():
-                prompt += f"\n{artifact_type}: {json.dumps(artifact_content)}"
+                # Use summary if available
+                if isinstance(artifact_content, dict):
+                    summary = artifact_content.get("summary", json.dumps(artifact_content)[:500])
+                    prompt += f"\n{artifact_type}: {summary}"
+                else:
+                    prompt += f"\n{artifact_type}: {artifact_content}"
         
         prompt += "\n\nOutput ONLY valid JSON with no markdown or extra text."
         

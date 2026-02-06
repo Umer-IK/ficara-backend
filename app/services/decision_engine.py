@@ -1,5 +1,5 @@
 from enum import Enum
-from typing import Set, Optional
+from typing import Set, Optional, List
 from app.models import ProjectType
 from app.schemas import ArtifactTypeEnum
 
@@ -30,7 +30,7 @@ class DecisionEngine:
         },
         ProjectType.BACKEND: {
             ArtifactTypeEnum.BACKEND_DESIGN: ArtifactNecessity.REQUIRED,
-            ArtifactTypeEnum.USER_STORIES: ArtifactNecessity.RECOMMENDED,
+            ArtifactTypeEnum.USER_STORIES: ArtifactNecessity.REQUIRED,
             ArtifactTypeEnum.STACK_RECOMMENDATIONS: ArtifactNecessity.RECOMMENDED,
             ArtifactTypeEnum.DESIGN_CONTRACT: ArtifactNecessity.NOT_NEEDED,
             ArtifactTypeEnum.FRONTEND_DESIGN: ArtifactNecessity.NOT_NEEDED,
@@ -41,7 +41,7 @@ class DecisionEngine:
             ArtifactTypeEnum.FRONTEND_DESIGN: ArtifactNecessity.REQUIRED,
             ArtifactTypeEnum.BACKEND_DESIGN: ArtifactNecessity.REQUIRED,
             ArtifactTypeEnum.USER_STORIES: ArtifactNecessity.REQUIRED,
-            ArtifactTypeEnum.STACK_RECOMMENDATIONS: ArtifactNecessity.RECOMMENDED,
+            ArtifactTypeEnum.STACK_RECOMMENDATIONS: ArtifactNecessity.REQUIRED,
             ArtifactTypeEnum.STATE_MACHINE: ArtifactNecessity.OPTIONAL,
         },
     }
@@ -99,16 +99,6 @@ class DecisionEngine:
              necessary[ArtifactTypeEnum.STATE_MACHINE] == ArtifactNecessity.NOT_NEEDED:
             necessary[ArtifactTypeEnum.STATE_MACHINE] = ArtifactNecessity.OPTIONAL
 
-        # Real-time features
-        has_realtime = DecisionEngine._has_realtime_keywords(requirements_lower)
-        if has_realtime and project_type in [ProjectType.FRONTEND, ProjectType.FULLSTACK]:
-            necessary["realtime_architecture"] = ArtifactNecessity.RECOMMENDED
-
-        # Search features
-        has_search = DecisionEngine._has_search_keywords(requirements_lower)
-        if has_search and project_type in [ProjectType.BACKEND, ProjectType.FULLSTACK]:
-            necessary["search_architecture"] = ArtifactNecessity.RECOMMENDED
-
         # Don't re-decide artifacts that already exist
         for artifact_type in existing_artifacts:
             if artifact_type in necessary:
@@ -136,17 +126,17 @@ class DecisionEngine:
     @staticmethod
     def get_artifact_generation_order(
         necessary_artifacts: dict
-    ) -> list[ArtifactTypeEnum]:
+    ) -> List[ArtifactTypeEnum]:
         """
         Get optimal order to generate artifacts (dependencies first).
 
-        Order:
-        1. User Stories (no dependencies)
-        2. Design Contract (for frontend/fullstack)
-        3. Frontend Design (depends on design contract)
-        4. Backend Design (depends on user stories)
-        5. Stack Recommendations (depends on frontend + backend)
-        6. State Machine (independent but often last)
+        Updated Order:
+        1. User Stories (no dependencies) - defines what to build
+        2. Design Contract (no dependencies) - defines how it looks
+        3. Stack Recommendations (no dependencies) - defines tech choices
+        4. Backend Design (depends on User Stories + Stack) - API/DB design
+        5. Frontend Design (depends on Backend + Design Contract) - UI design
+        6. State Machine (independent, optional) - workflow logic
 
         Args:
             necessary_artifacts: Dict from decide_artifacts()
@@ -157,9 +147,9 @@ class DecisionEngine:
         order = [
             ArtifactTypeEnum.USER_STORIES,
             ArtifactTypeEnum.DESIGN_CONTRACT,
-            ArtifactTypeEnum.FRONTEND_DESIGN,
-            ArtifactTypeEnum.BACKEND_DESIGN,
             ArtifactTypeEnum.STACK_RECOMMENDATIONS,
+            ArtifactTypeEnum.BACKEND_DESIGN,
+            ArtifactTypeEnum.FRONTEND_DESIGN,
             ArtifactTypeEnum.STATE_MACHINE,
         ]
 
@@ -247,6 +237,14 @@ class DecisionEngine:
         """
         Get dependencies for an artifact type.
 
+        Updated dependencies:
+        - User Stories: no dependencies (derives from requirements)
+        - Design Contract: no dependencies (derives from requirements + assets)
+        - Stack Recommendations: no dependencies (derives from requirements)
+        - Backend Design: depends on User Stories + Stack Recommendations
+        - Frontend Design: depends on Backend Design + Design Contract
+        - State Machine: no dependencies (optional, can be generated anytime)
+
         Args:
             artifact_type: Type of artifact
 
@@ -254,15 +252,18 @@ class DecisionEngine:
             Set of artifact types it depends on
         """
         dependencies = {
-            ArtifactTypeEnum.FRONTEND_DESIGN: {ArtifactTypeEnum.DESIGN_CONTRACT},
-            ArtifactTypeEnum.BACKEND_DESIGN: {ArtifactTypeEnum.USER_STORIES},
-            ArtifactTypeEnum.STACK_RECOMMENDATIONS: {
-                ArtifactTypeEnum.FRONTEND_DESIGN,
-                ArtifactTypeEnum.BACKEND_DESIGN
-            },
-            ArtifactTypeEnum.STATE_MACHINE: set(),
             ArtifactTypeEnum.USER_STORIES: set(),
             ArtifactTypeEnum.DESIGN_CONTRACT: set(),
+            ArtifactTypeEnum.STACK_RECOMMENDATIONS: set(),
+            ArtifactTypeEnum.BACKEND_DESIGN: {
+                ArtifactTypeEnum.USER_STORIES,
+                ArtifactTypeEnum.STACK_RECOMMENDATIONS
+            },
+            ArtifactTypeEnum.FRONTEND_DESIGN: {
+                ArtifactTypeEnum.BACKEND_DESIGN,
+                ArtifactTypeEnum.DESIGN_CONTRACT
+            },
+            ArtifactTypeEnum.STATE_MACHINE: set(),
         }
 
         return dependencies.get(artifact_type, set())
